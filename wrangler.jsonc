@@ -1,0 +1,19 @@
+// Hébergement chez Cloudflare (Workers), même principe que duel-carbone.
+{
+  // Doit être identique au nom du Worker dans le tableau de bord Cloudflare.
+  "name": "loupsgarous",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  // L'adresse du jeu. Cloudflare crée l'enregistrement DNS et le certificat au premier déploiement.
+  "routes": [{ "pattern": "loupsgarous.duelcarbone.fr", "custom_domain": true }],
+  "assets": {
+    "directory": "./public",
+    // Seules les adresses /api/… passent par le serveur. Les autres (/ABCD, /ABCD/tv) ouvrent la page du jeu.
+    "run_worker_first": ["/api/*"],
+    "not_found_handling": "single-page-application"
+  },
+  // Un Durable Object par partie, avec le stockage SQLite, seul permis sur le plan gratuit.
+  // En local, le moteur ne connaît pas les juridictions : mettre SANS_JURIDICTION=oui dans .dev.vars.
+  "durable_objects": { "bindings": [{ "name": "PARTIE", "class_name": "Partie" }] },
+  "exports": { "Partie": { "type": "durable-object", "storage": "sqlite" } }
+}
