@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { nouvelle, rejoindre, agir, vue, tic, vifs, gagnant } from '../src/moteur.js'
+import { nouvelle, rejoindre, agir, vue, tic, vifs, gagnant, loupsCertains } from '../src/moteur.js'
 
 const h = (n) => Math.floor(Math.random() * n), au = (a) => a[h(a.length)]
 const NOMS = ['Léa', 'Hugo', 'Marie', 'Papi', 'Zoé', 'Nico', 'Inès', 'Paul', 'Ana', 'Luc', 'Eva', 'Tom']
@@ -21,11 +21,12 @@ function secrets(S, t) {
     const e = V.ecran, r = i == null ? null : S.cartes[i]
     if (i == null) { assert.equal(e, undefined); assert.equal(V.role, undefined) }
     if (S.ph !== 'nuit') continue
-    const brut = JSON.stringify({ ...V, role: undefined, reg: undefined, evt: undefined, joueurs: undefined })
-    if (r !== 'loup') assert.ok(!Object.values(e?.tags ?? {}).some((x) => x === 'loup' || x.startsWith('choix de')), 'meute visible')
-    if (r !== 'voyante') assert.equal(e?.carte, undefined)
-    if (r !== 'sorciere') { assert.equal(e?.soin, undefined); assert.ok(!brut.includes('ont attaqué')) }
-    if (e) assert.ok(e.titre && e.texte && e.ids.length, 'tous les écrans de nuit ont la même forme')
+    const attendu = { loups: 'loup', vu: 'voyante' }[S.e] ?? S.e
+    assert.equal(!!e, i != null && V.vif && (S.e === 'amour' || r === attendu), `seul le rôle appelé a un écran (${S.e})`)
+    if (!e) {
+      const brut = JSON.stringify({ ...V, role: undefined, reg: undefined, evt: undefined, joueurs: undefined })
+      assert.ok(!/etape|attaqué|loup|carte/.test(brut), brut)
+    }
   }
 }
 
@@ -37,14 +38,16 @@ function joue(S) {
     t += 1000; secrets(S, t)
     const avant = S.ph
     if (S.ph === 'cartes') { for (const i of S.places) agir(S, i, { a: 'pret' }, t, tous(S)); H('nuit') } else if (S.ph === 'nuit') {
-      const tour = S.tour, nuit = S.nuit, cible = au(vifs(S).filter((x) => S.cartes[x] !== 'loup'))
-      for (const i of [...vifs(S)]) {
+      const e0 = S.e, n0 = S.nuit, qui = vifs(S).filter((i) => vue(S, i, tous(S), t).ecran)
+      assert.ok(qui.length && S.evt.voix.length)
+      const cible = au(vifs(S).filter((x) => S.cartes[x] !== 'loup'))
+      for (const i of qui) {
         const e = vue(S, i, tous(S), t).ecran, libres = e.ids.filter((x) => !e.non.includes(x))
-        const ids = S.cartes[i] === 'loup' && tour === 1 ? [cible] : e.vide && h(2) ? [] : libres.sort(() => Math.random() - 0.5).slice(0, e.max)
+        const ids = e0 === 'loups' ? [cible] : e.vide && h(2) ? [] : libres.sort(() => Math.random() - 0.5).slice(0, e.max)
         agir(S, i, { a: 'choix', ids }, t, tous(S)); if (e.soin && h(2)) agir(S, i, { a: 'soin' }, t, tous(S))
       }
-      for (const i of [...vifs(S)]) if (S.ph === 'nuit' && S.tour === tour && S.nuit === nuit) agir(S, i, { a: 'ok' }, t, tous(S))
-      assert.ok(S.ph !== 'nuit' || S.tour !== tour, 'le tour de nuit avance')
+      if (h(20)) for (const i of qui) { if (S.ph === 'nuit' && S.e === e0 && S.nuit === n0) agir(S, i, { a: 'ok' }, t, tous(S)) } else { t = S.limite; assert.ok(tic(S, t)) }
+      assert.ok(S.ph !== 'nuit' || S.e !== e0, 'la nuit avance')
     } else if (S.ph === 'mort' && S.tireur != null) {
       const e = vue(S, S.tireur, tous(S), t).ecran
       assert.ok(e); agir(S, S.tireur, { a: 'choix', ids: [au(e.ids)] }, t, tous(S)); agir(S, S.tireur, { a: 'ok' }, t, tous(S))
@@ -71,41 +74,88 @@ test('mille parties vont au bout sans fuite de secret', () => {
     const n = 5 + h(8), roles = {}
     let reste = n - 2
     for (const r of ['voyante', 'sorciere', 'chasseur', 'salvateur', 'corbeau', 'ours', 'cupidon']) roles[r] = reste > 0 && h(2) ? (reste--, 1) : 0
-    const x = joue(table(n, { roles, cap: h(2), voix: 1 + h(3), loups: n > 6 ? 2 : 1 }))
+    const S = table(n, { roles, cap: h(2), voix: 1 + h(3), loups: n > 6 ? 2 : 1 }), x = joue(S)
+    if (x === 'loups' && vifs(S).some((i) => S.cartes[i] !== 'loup')) { assert.ok(S.certain); g.certaines = (g.certaines ?? 0) + 1 }
     g[x] = (g[x] ?? 0) + 1
   }
   console.log(g)
 })
 
 const nuitFixe = (S, cartes) => { agir(S, S.hote, { a: 'distribuer' }, 0, tous(S)); S.cartes = Object.fromEntries(S.places.map((i, k) => [i, cartes[k]])); agir(S, S.hote, { a: 'nuit' }, 0, tous(S)) }
-const tourne = (S, c, soin) => { for (const [i, ids] of Object.entries(c)) agir(S, +i, { a: 'choix', ids }, 0, tous(S)); if (soin) agir(S, soin, { a: 'soin' }, 0, tous(S)); const T = S.tour; for (const i of vifs(S)) if (S.ph === 'nuit' && S.tour === T) agir(S, i, { a: 'ok' }, 0, tous(S)) }
+/** Joue l'étape en cours : des choix par joueur, puis validation. */
+const etape = (S, nom, c = {}, soin) => {
+  assert.equal(S.e, nom)
+  for (const [i, ids] of Object.entries(c)) agir(S, +i, { a: 'choix', ids }, 0, tous(S))
+  const qui = vifs(S).filter((i) => vue(S, i, tous(S), 0).ecran)
+  if (soin) agir(S, qui[0], { a: 'soin' }, 0, tous(S))
+  for (const i of qui) if (S.ph === 'nuit' && S.e === nom) agir(S, i, { a: 'ok' }, 0, tous(S))
+}
 
-test('le salvateur sauve, la sorcière garde sa potion, le corbeau et l’ours parlent', () => {
+test('les rôles sont appelés un par un, le salvateur sauve, le corbeau et l’ours parlent', () => {
   const S = table(7, { roles: { salvateur: 1, corbeau: 1, ours: 1, chasseur: 0 }, voix: 2 })
   nuitFixe(S, ['ours', 'loup', 'salvateur', 'sorciere', 'loup', 'corbeau', 'voyante'])
-  tourne(S, { 1: [2], 2: [4], 3: [4], 4: [1], 5: [4], 6: [7], 7: [2] })
-  assert.equal(S.tour, 2)
+  assert.deepEqual(S.evt.voix, ['nuit1', 'pause', 'voyante'])
+  etape(S, 'voyante', { 7: [2] })
+  assert.equal(vue(S, 7, tous(S), 0).ecran.carte, 'loup')
+  etape(S, 'vu'); assert.deepEqual(S.evt.voix, ['voyante_fin', 'pause', 'salvateur'])
+  etape(S, 'salvateur', { 3: [4] }); etape(S, 'loups', { 2: [4], 5: [4] })
   assert.match(vue(S, 4, tous(S), 0).ecran.texte, /tué personne/)
   assert.equal(vue(S, 4, tous(S), 0).ecran.soin, undefined)
-  assert.equal(vue(S, 7, tous(S), 0).ecran.carte, 'loup')
-  tourne(S, {})
+  etape(S, 'sorciere'); etape(S, 'corbeau', { 6: [7] })
   assert.equal(S.ph, 'debat'); assert.deepEqual(S.morts, []); assert.equal(S.grogne, true); assert.equal(S.corb, 7)
-  assert.deepEqual(S.evt.voix, ['jour', 'mort0', 'ours', 'accuse'])
+  assert.deepEqual(S.evt.voix, ['corbeau_fin', 'pause', 'jour', 'mort0', 'ours', 'accuse'])
   agir(S, 1, { a: 'vote' }, 0, tous(S))
   for (const i of S.places) agir(S, i, { a: 'choix', ids: i === 1 ? [7] : [] }, 0, tous(S))
   for (const i of S.places) if (S.ph === 'vote') agir(S, i, { a: 'ok' }, 0, tous(S))
   assert.deepEqual(S.dep.totaux, [[7, 3]]); assert.equal(S.dep.elu, 7)
 })
 
-test('la meute doit être d’accord, et seul l’hôte commande', () => {
-  const S = table(7)
-  nuitFixe(S, ['village', 'loup', 'loup', 'sorciere', 'chasseur', 'village', 'voyante'])
+test('cupidon : tout le monde lit son écran, et seuls les amoureux apprennent quelque chose', () => {
+  const S = table(7, { roles: { cupidon: 1, voyante: 0 } })
+  nuitFixe(S, ['cupidon', 'loup', 'loup', 'sorciere', 'chasseur', 'village', 'village'])
+  etape(S, 'cupidon', { 1: [2, 6] }); assert.equal(S.e, 'amour')
+  assert.match(vue(S, 2, tous(S), 0).ecran.texte, /Nico/); assert.match(vue(S, 1, tous(S), 0).ecran.texte, /pas choisi/)
+  etape(S, 'amour'); assert.equal(S.e, 'loups')
+})
+
+test('la meute se met d’accord, et un rôle muet est passé', () => {
+  const S = table(7, { roles: { voyante: 0 } })
+  nuitFixe(S, ['village', 'loup', 'loup', 'sorciere', 'chasseur', 'village', 'village'])
+  assert.equal(S.e, 'loups')
   agir(S, 2, { a: 'choix', ids: [1] }, 0, tous(S)); agir(S, 3, { a: 'choix', ids: [4] }, 0, tous(S)); agir(S, 2, { a: 'ok' }, 0, tous(S))
-  assert.ok(!S.n.ok[2])
+  assert.equal(S.e, 'loups', 'pas de validation sans accord')
+  assert.equal(vue(S, 3, tous(S), 0).ecran.tags[1], 'choix de Hugo')
   agir(S, 3, { a: 'choix', ids: [3] }, 0, tous(S)); assert.deepEqual(S.n.choix[3], [4], 'un loup ne vise pas un loup')
-  agir(S, 3, { a: 'choix', ids: [1] }, 0, tous(S)); agir(S, 3, { a: 'ok' }, 0, tous(S)); assert.ok(S.n.ok[2] && S.n.ok[3])
-  assert.match(agir(S, 5, { a: 'forcer' }, 1e9, tous(S)), /hôte/)
-  agir(S, 1, { a: 'forcer' }, 1000, tous(S)); assert.equal(S.tour, 1)
-  agir(S, 1, { a: 'forcer' }, 40000, tous(S)); assert.equal(S.tour, 2)
+  agir(S, 6, { a: 'choix', ids: [1] }, 0, tous(S)); assert.equal(S.n.choix[6], undefined, 'un dormeur ne joue pas')
+  agir(S, 3, { a: 'choix', ids: [1] }, 0, tous(S)); agir(S, 3, { a: 'ok' }, 0, tous(S)); assert.equal(S.e, 'sorciere')
   assert.match(vue(S, 4, tous(S), 0).ecran.texte, /attaqué Léa/)
+  assert.match(agir(S, 5, { a: 'forcer' }, 1e9, tous(S)), /hôte/)
+  assert.ok(!tic(S, S.limite - 1)); assert.ok(tic(S, S.limite)); assert.equal(S.ph, 'mort')
+})
+
+test('la partie s’arrête quand les loups ne peuvent plus perdre', () => {
+  const cas = (cartes, x = {}, moment = 'soir') => {
+    const S = table(5, { cap: x.cap ?? 0, voix: x.voix ?? 1 })
+    S.places = cartes.map((_, k) => k + 1); S.cartes = Object.fromEntries(cartes.map((c, k) => [k + 1, c]))
+    Object.assign(S, { morts: [], soin: false, poison: false, amour: null, corb: null, campCap: null }, x.S)
+    return loupsCertains(S, moment)
+  }
+  const L = 'loup', V = 'village'
+  assert.equal(cas([L, V], {}, 'jour'), true)
+  assert.equal(cas([L, L, V, V], {}, 'jour'), true)
+  assert.equal(cas([L, V, V], {}, 'jour'), false, 'deux voix contre une')
+  assert.equal(cas([L, V, V]), true, 'la nuit va tuer un villageois')
+  assert.equal(cas([L, V, V, V]), false)
+  assert.equal(cas([L, 'chasseur']), false, 'le chasseur emporte le dernier loup')
+  assert.equal(cas([L, L, 'chasseur', V], {}, 'jour'), true, 'même après son tir il reste un loup contre un villageois')
+  assert.equal(cas([L, 'sorciere'], { S: { poison: true } }), false, 'la potion de mort peut tuer le loup')
+  assert.equal(cas([L, 'sorciere']), true)
+  assert.equal(cas([L, 'sorciere', V], { S: { soin: true } }), false, 'la potion de vie laisse un vote gagnant')
+  assert.equal(cas([L, 'salvateur', V]), false, 'le salvateur peut sauver le bon joueur')
+  assert.equal(cas([L, L, 'corbeau', V], { S: { corb: 1 } }, 'jour'), false, 'la voix du corbeau départage')
+  assert.equal(cas([L, L, 'corbeau', V], {}, 'jour'), true, 'sans accusation ce jour-là, il est trop tard')
+  assert.equal(cas([L, L, V, V], { cap: 1, S: { campCap: V } }, 'jour'), false, 'le capitaine départage')
+  assert.equal(cas([L, L, V, V], { cap: 1, S: { campCap: L } }, 'jour'), true)
+  assert.equal(cas([L, L, V, V], { S: { amour: [1, 3] } }, 'jour'), false, 'des amoureux des deux camps')
+  assert.equal(cas([L, V], { S: { corb: 1 } }, 'jour'), false, 'le corbeau accuse le dernier loup')
 })

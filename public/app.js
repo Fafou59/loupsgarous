@@ -34,10 +34,11 @@ function recoit(m) {
   if (m.erreur) { erreur = m.erreur; alerte(m.erreur); setTimeout(() => { if (erreur === m.erreur) { erreur = ''; alerte('') } }, 4000); return }
   const av = V; V = m
   if (m.t) decalage = m.t - Date.now()
-  if (av && NUIT(av.ph) && !NUIT(m.ph) && m.ph !== 'salon') { aube = Date.now() + 4500; setTimeout(rendre, 4600) }
+  if (av && NUIT(av.ph) && !NUIT(m.ph) && m.ph !== 'salon') { aube = (m.ouvre || 0) - decalage; setTimeout(rendre, Math.max(0, aube - Date.now()) + 50) }
+  if (NUIT(m.ph) && m.ecran) setTimeout(rendre, Math.max(0, m.ouvre - decalage - Date.now()) + 50)
   if (NUIT(m.ph) || (av && av.ph !== m.ph)) { if (!av || av.ph !== m.ph) { voirCarte = false; sur = ''; if (panneau !== 'son') panneau = '' } }
   // Le choix en cours vit sur le téléphone ; il repart de zéro à chaque nouvel écran.
-  const cle = (x) => x && x.ecran ? [x.ph, x.nuit, x.tour, x.ecran.titre, x.mort && x.mort.i].join() : ''
+  const cle = (x) => x && x.ecran ? [x.ph, x.nuit, x.etape, x.ecran.titre, x.mort && x.mort.i].join() : ''
   if (cle(av) !== cle(m)) sel = m.ecran ? m.ecran.choix.slice() : null
   if (m.evt) {
     if (dernierEvt === null) dernierEvt = m.evt.n
@@ -79,6 +80,7 @@ function depouille() {
   const d = V.dep, m = Math.max(1, ...d.totaux.map((x) => x[1]))
   return d.totaux.length ? `<div class="voix">${d.totaux.map(([i, n]) => { const q = Object.keys(d.votes).filter((k) => d.votes[k] === i).map((k) => nom(+k) + (V.joueurs.find((j) => j.i === +k).cap ? ' (capitaine)' : '')); if (V.corb === i) q.push('le corbeau'); return `<div><span><b>${nom(i)}</b>, ${pv(n)}</span><i style="width:${n / m * 100}%"></i><small class="doux">${q.join(', ')}</small></div>` }).join('')}</div>` : '<p>Tout le monde a voté blanc.</p>'
 }
+const certain = () => V.certain ? '<p>Le village ne pouvait plus les arrêter, ni par le vote ni par ses pouvoirs.</p>' : ''
 const recap = () => `<ul class="liste">${V.joueurs.map((j) => `<li><b>${esc(j.nom)}</b><span>${R[j.role].n}${j.amour ? ', amoureux' : ''}${j.vif ? ', en vie' : ''}</span></li>`).join('')}</ul>`
 const journal = () => V.journal.length ? `<h2>Ce qui s'est passé la nuit</h2>${V.journal.map((l, k) => `<p><b>Nuit ${k + 1}.</b> ${l.map(esc).join(' ')}</p>`).join('')}` : ''
 const rangs = (retirer) => `<div class="places">${V.joueurs.map((j) => `<div class="rang"><${V.hote ? 'button' : 'div'} class="nom" ${V.hote ? `data-d aria-label="${esc(j.nom)}, flèches haut et bas pour déplacer"` : ''}><span>${esc(j.nom)}</span><small>${[j.i === V.moi && 'toi', j.hote && 'hôte', !j.vif && 'mort', !j.la && 'déconnecté'].filter(Boolean).join(', ')}</small></${V.hote ? 'button' : 'div'}>${V.hote && retirer && !j.hote && j.vif ? `<button data-a="retirer" data-i="${j.i}" aria-label="Retirer ${esc(j.nom)}">${sur === 'retirer' + j.i ? '?' : '−'}</button>` : ''}</div>`).join('')}</div>`
@@ -107,12 +109,12 @@ const E = {
   cartes: () => ['<h1>Ta carte</h1>', voirCarte ? carte(V.role) : '<button class="carte dos" data-a="voir">Toucher pour voir ta carte</button>',
     `${voirCarte ? go('cacher', "J'ai vu ma carte") : V.pret ? `<p class="centre doux">${V.compte[0]} joueurs sur ${V.compte[1]} ont vu leur carte.</p>` : ''}${V.hote && !voirCarte && V.pret ? (V.compte[0] === V.compte[1] || Date.now() + decalage > V.forcer ? go('nuit', 'Commencer la nuit 1') : '') : ''}`],
   nuit() {
-    const e = V.ecran
-    if (!e) return ['<h1>Le village dort</h1>', '<p class="doux">Les morts gardent les yeux ouverts et la bouche fermée.</p>', forcer('Passer à la suite')]
-    // Même forme pour tous : un voisin qui jette un œil ne doit rien deviner.
-    return [`<h1>${e.ok ? "C'est noté" : esc(e.titre)}</h1><p>${esc(e.texte)}</p>${e.amour ? `<p>${esc(e.amour)}</p>` : ''}`,
-      `${e.soin ? `<button data-a="soin" aria-pressed="${e.soin === 'oui'}" ${e.ok ? 'disabled' : ''}>${e.soin === 'oui' ? 'Potion de vie utilisée' : 'Utiliser la potion de vie'}</button>` : ''}${e.question ? `<p class="doux">${esc(e.question)}</p>` : ''}${grille(e)}`,
-      `${go('ok', e.ok ? 'En attente des autres' : 'Valider', pret(e) ? '' : 'disabled')}<p class="doux centre">${V.compte[0]} sur ${V.compte[1]} ont validé.</p>${forcer('Continuer sans les absents')}`]
+    const e = Date.now() + decalage >= V.ouvre ? V.ecran : null
+    // Tant que son rôle n'est pas appelé, chacun a exactement le même écran noir.
+    if (!e) return ['<h1>Le village dort</h1>', `<p class="doux">${V.vif ? "Ferme les yeux jusqu'à ce que la voix appelle ton rôle." : 'Les morts gardent les yeux ouverts et la bouche fermée.'}</p>`, forcer('Passer ce rôle, il ne répond pas')]
+    return [`<h1>${e.ok ? "C'est noté" : esc(e.titre)}</h1>${e.texte ? `<p>${esc(e.texte)}</p>` : ''}`,
+      `${e.carte ? carte(e.carte) : ''}${e.soin ? `<button data-a="soin" aria-pressed="${e.soin === 'oui'}">${e.soin === 'oui' ? 'Potion de vie utilisée' : 'Utiliser la potion de vie'}</button>` : ''}${e.question ? `<p class="doux">${esc(e.question)}</p>` : ''}${e.ids.length ? grille(e) : ''}`,
+      go('ok', e.ok ? 'Ferme les yeux' : e.bouton || 'Valider', pret(e) ? '' : 'disabled')]
   },
   mort() {
     const d = V.mort
@@ -136,7 +138,7 @@ const E = {
   },
   depouille: () => [`<h1>${V.dep.elu != null ? `${nom(V.dep.elu)} a le plus de voix` : 'Égalité, personne ne meurt'}</h1>`, depouille(), V.hote ? go('suite', 'Continuer') : attente()],
   soir: () => [`<h1>${esc(V.info || 'Le soir revient sur le village')}</h1><p>Il reste ${V.joueurs.filter((j) => j.vif).length} joueurs en vie.</p>`, morts(), (V.hote ? go('nuit', `Commencer la nuit ${V.nuit + 1}`) : attente()) + outils()],
-  fin: () => [`<h1>${FIN[V.g]}</h1>`, recap() + journal(), V.hote ? go('distribuer', 'Rejouer avec les mêmes joueurs') + '<button data-a="salon">Changer les joueurs ou les rôles</button>' : attente()],
+  fin: () => [`<h1>${FIN[V.g]}</h1>${certain()}`, recap() + journal(), V.hote ? go('distribuer', 'Rejouer avec les mêmes joueurs') + '<button data-a="salon">Changer les joueurs ou les rôles</button>' : attente()],
   aube: () => ['<h1>Le jour se lève</h1>', '', ''],
   places: () => ['<h1>Qui est assis où ?</h1><p>Faites glisser les noms. Le dernier de la liste est assis à côté du premier.</p>', rangs(V.ph === 'debat' || V.ph === 'soir') + '<p class="doux">Le bouton − retire de la partie un joueur qui doit partir. Sa carte est révélée.</p>', go('ferme', 'Garder ces places')],
 }
@@ -157,7 +159,7 @@ function ecranTV() {
     debat: () => [`<h1>${esc(V.info || 'Qui sont les loups ?')}</h1>`, (V.fin ? '<div class="temps"></div>' : '') + annonces(), hab],
     depouille: () => [`<h1>${V.dep.elu != null ? `${nom(V.dep.elu)} a le plus de voix` : 'Égalité, personne ne meurt'}</h1>`, depouille(), ''],
     soir: () => [`<h1>${esc(V.info || 'Le soir revient sur le village')}</h1>`, '', hab],
-    fin: () => [`<h1>${FIN[V.g]}</h1>`, recap(), ''],
+    fin: () => [`<h1>${FIN[V.g]}</h1>${certain()}`, recap(), ''],
     aube: E.aube,
   }
   return X[Date.now() < aube ? 'aube' : V.ph]()
@@ -171,7 +173,7 @@ function choisir() {
   if (V.moi == null) return V.ph === 'salon' ? ['prenom', E.prenom()] : ['visiteur', E.visiteur()]
   if (Date.now() < aube) return ['aube', E.aube()]
   if (panneau === 'places' && V.hote && V.ph !== 'nuit') return ['places', E.places()]
-  return [V.ph + (V.tour || '') + V.nuit + (V.mort ? V.mort.i : ''), E[V.ph]()]
+  return [V.ph + (V.etape && Date.now() + decalage >= V.ouvre ? V.etape : '') + V.nuit + (V.mort ? V.mort.i : ''), E[V.ph]()]
 }
 
 function decor() {
@@ -217,7 +219,7 @@ function voile() {
 }
 
 /* ---------- gestes ---------- */
-const SONS = ['nuit1', 'nuit', 'tour1', 'tour2', 'jour', 'mort0', 'mort1', 'mort2', 'debat', 'vote', 'musique']
+const SONS = ['nuit1', 'nuit', 'voyante', 'voyante_fin', 'salvateur', 'salvateur_fin', 'loups', 'loups_fin', 'sorciere', 'sorciere_fin', 'corbeau', 'corbeau_fin', 'jour', 'mort0', 'mort1', 'mort2', 'debat', 'vote', 'musique']
 const reprend = () => { if (V && V.ph) { Son.precharge(SONS); if (sonore()) Son.nuit(NUIT(V.ph)) } }
 const A = {
   async creer(b) { b.disabled = true; try { const r = await (await fetch('/api/partie', { method: 'POST' })).json(); if (r.code) { location.href = '/' + r.code; return } } catch { /* réseau */ } b.disabled = false; alerte('La partie n\'a pas pu être créée. Réessayez dans un instant.') },

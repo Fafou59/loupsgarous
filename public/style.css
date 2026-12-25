@@ -70,3 +70,4 @@ form{display:grid;gap:10px}
 .tv .carte{width:min(30vh,320px)}.tv .carte strong{font-size:40px}.tv .cote{display:flex;justify-content:center;align-items:center;gap:4vw}.tv .cote h1{text-align:left}
 .tv .liste,.tv .voix{font-size:clamp(18px,1.9vw,32px);width:min(900px,100%);justify-self:center}.tv.court #scene{height:24vh}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.noir .carte{filter:brightness(.62)}

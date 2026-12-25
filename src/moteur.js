@@ -4,6 +4,10 @@ import { NOMS, POUVOIRS } from './roles.js'
 
 export const MIN = 5, MAX = 12
 const DELAI_FORCER = 30000
+// La nuit, un rôle qui ne répond pas est passé au bout de deux minutes : personne n'a les yeux ouverts pour s'en charger.
+const LIMITE_ROLE = 120000
+// Durée des annonces : l'écran du rôle suivant ne s'allume qu'une fois les yeux du précédent refermés.
+const OUVRE = { nuit1: 11500, nuit: 6500, suivant: 5000, jour: 8500 }
 
 export const hasard = (n) => {
   const max = Math.floor(2 ** 32 / n) * n, u = new Uint32Array(1)
@@ -43,6 +47,46 @@ export function gagnant(S) {
   return !l ? 'village' : l === v.length ? 'loups' : ''
 }
 
+/**
+ * Les loups sont-ils sûrs de gagner, quoi que fasse le village ?
+ * On essaie tous les coups qui restent au village (vote, corbeau, capitaine, potion de mort, tir du chasseur) et toutes
+ * les victimes possibles la nuit, en supposant que les loups votent ensemble. Au moindre chemin où le village s'en sort, c'est non.
+ */
+export function loupsCertains(S, moment) {
+  const v = vifs(S), a = (r) => v.some((i) => role(S, i) === r), camp = (i) => role(S, i) === 'loup'
+  const couple = S.amour?.every((i) => v.includes(i)) ? S.amour.map(camp) : null
+  if (couple && couple[0] !== couple[1]) return false // les amoureux des deux camps peuvent encore gagner seuls
+  const perte = couple?.[0] ? 2 : 1 // deux loups amoureux meurent ensemble
+  const capL = S.reg.cap && S.campCap === 'loup' ? 1 : 0, capV = S.reg.cap && S.campCap !== 'loup' && S.campCap !== 'aucun' ? 1 : 0
+  const sauve = (a('sorciere') && S.soin) || a('salvateur')
+  const elimine = (s) => s.A + capV + s.bonus > s.L + capL // le village a-t-il assez de voix pour éliminer un loup ?
+  const jour = (s) => {
+    const n = { ...s, bonus: 0 }
+    if (elimine(s)) return s.L > perte && nuit({ ...n, L: s.L - perte })
+    return nuit(n)
+  }
+  const nuit = (s) => {
+    if (s.A <= 0) return true
+    const cibles = [s.h && 'h', s.p && 'p', s.c && 'c', s.A > s.h + s.p + s.c && 'x', sauve && 'rien'].filter(Boolean)
+    for (const c of cibles) for (const poison of s.p ? [0, 1] : [0]) {
+      const m = { ...s, A: s.A - (c === 'rien' ? 0 : 1), bonus: s.c ? S.reg.voix : 0 }
+      if (c === 'h' || c === 'p' || c === 'c') m[c] = 0
+      if (poison) { m.p = 0; m.L -= perte }
+      if (c === 'h') m.L -= perte
+      if (m.L <= 0) return false
+      if (m.A <= 0) continue
+      if (c === 'rien' && !poison) { if (elimine(m) && !jour(m)) return false; continue } // sinon on revient à la même nuit
+      if (!jour(m)) return false
+    }
+    return true
+  }
+  const L = v.filter(camp).length
+  // p : la sorcière tant qu'elle a sa potion de mort. Sans elle, elle compte comme une simple villageoise.
+  const s = { L, A: v.length - L, h: +a('chasseur'), p: +(a('sorciere') && !!S.poison), c: +a('corbeau'), bonus: 0 }
+  if (moment === 'soir') return nuit(s)
+  return jour({ ...s, bonus: S.corb != null && v.includes(S.corb) && camp(S.corb) ? S.reg.voix : 0 })
+}
+
 /* ---------- déroulé ---------- */
 
 function distribue(S) {
@@ -50,14 +94,47 @@ function distribue(S) {
   S.cartes = Object.fromEntries(S.places.map((i, k) => [i, cartes[k]]))
   Object.assign(S, {
     ph: 'cartes', pret: {}, morts: [], amour: null, soin: true, poison: true, protege: null, corb: null, grogne: null,
-    capitaine: null, nuit: 0, n: null, file: [], mort: null, tireur: null, bul: null, dep: null, info: '', fin: 0, journal: [], g: '',
+    capitaine: null, campCap: null, certain: false, nuit: 0, n: null, e: null, ouvre: 0, file: [], mort: null, tireur: null, bul: null, dep: null, info: '', fin: 0, journal: [], g: '',
   })
 }
 
 function nuit(S, t) {
   S.nuit++
-  Object.assign(S, { ph: 'nuit', tour: 1, debut: t, info: '', corb: null, grogne: null, dep: null, n: { choix: {}, ok: {} } })
-  dis(S, S.nuit === 1 ? 'nuit1' : 'nuit', 'tour1')
+  Object.assign(S, { ph: 'nuit', e: null, info: '', corb: null, grogne: null, dep: null, n: { choix: {}, ok: {} } })
+  etapeSuivante(S, t, [S.nuit === 1 ? 'nuit1' : 'nuit'], S.nuit === 1 ? OUVRE.nuit1 : OUVRE.nuit)
+}
+
+const ETAPES = ['cupidon', 'amour', 'voyante', 'vu', 'salvateur', 'loups', 'sorciere', 'corbeau']
+
+/** Les joueurs qui ouvrent les yeux à cette étape. Liste vide : l'étape n'a pas lieu cette nuit. */
+function acteurs(S, e = S.e) {
+  if ((e === 'cupidon' || e === 'amour') && !(S.nuit === 1 && S.reg.roles.cupidon)) return []
+  if (e === 'amour') return vifs(S)
+  if (e === 'vu') return S.n.vu == null ? [] : acteurs(S, 'voyante')
+  const r = e === 'loups' ? 'loup' : e
+  return vifs(S).filter((i) => role(S, i) === r)
+}
+
+function etapeSuivante(S, t, voix, delai) {
+  let k = ETAPES.indexOf(S.e) + 1
+  while (k < ETAPES.length && !acteurs(S, ETAPES[k]).length) k++
+  if (k === ETAPES.length) { finNuit(S, t, voix); return }
+  S.e = ETAPES[k]; S.n.choix = {}; S.n.ok = {}
+  // La voyante découvre la carte dans la foulée, sans nouvel appel.
+  S.ouvre = S.e === 'vu' ? t : t + delai
+  S.debut = S.ouvre + DELAI_FORCER; S.limite = S.ouvre + LIMITE_ROLE
+  if (S.e !== 'vu') dis(S, ...voix, 'pause', S.e)
+}
+
+function finEtape(S, t) {
+  const n = S.n, a = acteurs(S), un = a.length ? (n.choix[a[0]]?.[0] ?? null) : null
+  if (S.e === 'cupidon' && n.choix[a[0]]?.length === 2) S.amour = [...n.choix[a[0]]]
+  if (S.e === 'voyante') n.vu = un
+  if (S.e === 'salvateur') n.salv = un
+  if (S.e === 'loups') n.loups = majorite(a.map((i) => n.choix[i]?.[0]))
+  if (S.e === 'sorciere') n.poison = un
+  if (S.e === 'corbeau') n.corb = un
+  etapeSuivante(S, t, [(S.e === 'vu' ? 'voyante' : S.e) + '_fin'], OUVRE.suivant)
 }
 
 /** La victime des loups : le nom le plus choisi par la meute, au hasard en cas d'égalité. */
@@ -68,22 +145,10 @@ function majorite(ids) {
   return t.length ? +t[hasard(t.length)] : null
 }
 
-function finTour1(S, t) {
-  const n = S.n, un = (r) => { const i = vivant(S, r); return i == null ? null : (n.choix[i]?.[0] ?? null) }
-  n.loups = majorite(vifs(S).filter((i) => role(S, i) === 'loup').map((i) => n.choix[i]?.[0]))
-  n.vu = un('voyante'); n.salv = un('salvateur'); n.corb = un('corbeau')
-  if (S.nuit === 1 && S.reg.roles.cupidon) {
-    const c = vivant(S, 'cupidon'), p = c == null ? null : n.choix[c]
-    if (p?.length === 2) S.amour = [...p]
-  }
-  S.tour = 2; S.debut = t; n.choix = {}; n.ok = {}; n.soin = false
-  dis(S, 'tour2')
-}
-
 const protegee = (S) => S.n.salv != null && S.n.salv === S.n.loups
 
-function finTour2(S, t) {
-  const n = S.n, f = [], s = vivant(S, 'sorciere'), poison = s != null && S.poison ? (n.choix[s]?.[0] ?? null) : null
+function finNuit(S, t, voix) {
+  const n = S.n, f = [], poison = n.poison ?? null
   if (n.soin) S.soin = false
   else if (n.loups != null && !protegee(S)) f.push({ i: n.loups, c: 'nuit' })
   if (poison != null) { S.poison = false; if (!f.some((d) => d.i === poison)) f.push({ i: poison, c: 'nuit' }) }
@@ -95,10 +160,10 @@ function finTour2(S, t) {
   if (poison != null) l.push(`La sorcière empoisonne ${nom(S, poison)}.`)
   if (n.corb != null) l.push(`Le corbeau accuse ${nom(S, n.corb)}.`)
   S.journal.push(l)
-  S.protege = n.salv; S.corb = n.corb; S.n = null
+  S.protege = n.salv ?? null; S.corb = n.corb ?? null; S.n = null; S.e = null; S.ouvre = t + OUVRE.jour
   S.file = melange(f); S.apres = 'jour'
   S.info = f.length ? '' : "Personne n'est mort cette nuit"
-  suivante(S, t, ['jour', 'mort' + f.length])
+  suivante(S, t, [...voix, 'pause', 'jour', 'mort' + f.length])
 }
 
 /** Traite la file des morts, puis la victoire, puis la suite de la journée. */
@@ -118,6 +183,7 @@ function suivante(S, t, voix = []) {
   }
   const g = gagnant(S)
   if (g) { S.ph = 'fin'; S.g = g; dis(S, ...voix, 'g_' + g); return }
+  if (loupsCertains(S, S.apres)) { S.ph = 'fin'; S.g = 'loups'; S.certain = true; dis(S, ...voix, 'g_certain'); return }
   if (S.apres === 'soir') { S.ph = 'soir'; if (voix.length) dis(S, ...voix); return }
   if (S.apres === 'reprise') { S.ph = 'debat'; return }
   // Le matin : l'ours, le corbeau, puis l'élection du capitaine ou le débat.
@@ -152,7 +218,7 @@ function depouille(S, t) {
   S.bul = null; S.debut = t
   if (S.ph === 'election') {
     const v = t1.length ? t1 : vifs(S)
-    S.capitaine = v[hasard(v.length)]
+    S.capitaine = v[hasard(v.length)]; S.campCap = role(S, S.capitaine)
     S.info = `${nom(S, S.capitaine)} est capitaine`; S.ph = 'debat'; dis(S, 'capitaine'); return
   }
   S.dep = { votes, totaux: Object.entries(tot).map(([i, n]) => [+i, n]).sort((a, z) => z[1] - a[1]), elu: t1.length === 1 ? t1[0] : null }
@@ -163,46 +229,38 @@ const tousOk = (S, ok) => vifs(S).every((i) => ok[i])
 
 /* ---------- écran privé ---------- */
 
-/** L'écran de nuit d'un joueur vivant. Tous ont la même forme : un titre, un texte, une grille de noms, un bouton. */
+/** L'écran de nuit du rôle appelé. Les autres ont les yeux fermés et ne reçoivent rien. */
 export function ecranNuit(S, i) {
-  const n = S.n, r = role(S, i), v = vifs(S), autres = v.filter((x) => x !== i), e = { max: 1, vide: false, tags: {}, non: [] }
-  if (S.tour === 1) {
-    e.ids = autres; e.titre = 'Qui te semble suspect ?'; e.texte = 'Ton choix reste secret et ne change rien au jeu.'
-    if (r === 'loup') {
-      e.titre = 'Qui dévorez-vous ?'
-      const meute = v.filter((x) => role(S, x) === 'loup')
-      e.ids = v; e.non = meute
-      for (const x of meute) e.tags[x] = 'loup'
-      for (const x of meute) { const c = n.choix[x]?.[0]; if (x !== i && c != null) e.tags[c] = 'choix de ' + nom(S, x) }
-      e.texte = meute.length > 1 ? 'La meute doit choisir le même nom pour valider.' : 'Tu chasses seul cette nuit.'
-      e.bloque = !meute.every((x) => n.choix[x]?.[0] != null && n.choix[x][0] === n.choix[i]?.[0])
-    }
-    if (r === 'voyante') { e.titre = 'Quelle carte veux-tu voir ?'; e.texte = "Tu la verras à l'écran suivant." }
-    if (r === 'salvateur') {
-      e.titre = 'Qui protèges-tu ?'; e.texte = 'Tu peux te choisir toi-même.'; e.ids = v
-      if (S.protege != null) { e.non = [S.protege]; e.tags[S.protege] = 'protégé hier' }
-    }
-    if (r === 'corbeau') { e.titre = 'Qui accuses-tu ?'; e.vide = true; e.texte = `Demain, ce joueur aura ${S.reg.voix} voix contre lui. Tu peux n'accuser personne.` }
-    if (r === 'cupidon' && S.nuit === 1) { e.titre = 'Qui unis-tu ?'; e.max = 2; e.ids = v; e.texte = 'Choisis deux joueurs. Tu peux te choisir.' }
-  } else {
-    e.titre = 'Lis, puis valide'; e.vide = true; e.ids = autres
-    e.texte = 'Rien à signaler chez toi cette nuit.'; e.question = 'Et maintenant, qui te semble suspect ? Tu peux ne toucher personne.'
-    if (r === 'loup') e.texte = n.loups == null ? "La meute n'a attaqué personne." : `La meute attaque ${nom(S, n.loups)}.`
-    if (r === 'voyante' && n.vu != null) { e.texte = `La carte de ${nom(S, n.vu)} : ${NOMS[role(S, n.vu)]}.`; e.carte = role(S, n.vu) }
-    if (r === 'salvateur') e.texte = n.salv == null ? 'Tu ne protèges personne.' : `Tu protèges ${nom(S, n.salv)}.`
-    if (r === 'corbeau') e.texte = n.corb == null ? "Tu n'accuses personne." : `Tu accuses ${nom(S, n.corb)}.`
-    if (r === 'cupidon' && S.nuit === 1 && S.amour) e.texte = `Tu as uni ${S.amour.map((x) => nom(S, x)).join(' et ')}.`
-    if (r === 'sorciere') {
-      const rien = n.loups == null || protegee(S)
-      e.texte = rien ? "Les loups n'ont tué personne." : `Les loups ont attaqué ${nom(S, n.loups)}.`
-      if (S.soin && !rien) e.soin = n.soin ? 'oui' : 'non'
-      if (S.poison) { e.question = 'Potion de mort : touche un nom, ou personne.'; e.ids = v }
-    }
-    if (S.nuit === 1 && S.reg.roles.cupidon) {
-      const a = S.amour?.includes(i) ? S.amour.find((x) => x !== i) : null
-      e.amour = a == null ? "Cupidon ne t'a pas choisi." : `Cupidon te lie à ${nom(S, a)}. Si l'un de vous deux meurt, l'autre meurt aussi.`
-    }
+  if (!acteurs(S).includes(i)) return null
+  const n = S.n, v = vifs(S), e = { max: 1, vide: false, tags: {}, non: [], ids: v }
+  if (S.e === 'cupidon') { e.titre = 'Qui unis-tu ?'; e.max = 2; e.texte = 'Choisis deux joueurs. Tu peux te choisir.' }
+  if (S.e === 'amour') {
+    const o = S.amour?.includes(i) ? S.amour.find((x) => x !== i) : null
+    e.titre = 'Lis, puis ferme les yeux'; e.ids = []; e.vide = true; e.bouton = "J'ai lu"
+    e.texte = o == null ? "Cupidon ne t'a pas choisi." : `Cupidon te lie à ${nom(S, o)}. Si l'un de vous deux meurt, l'autre meurt aussi.`
   }
+  if (S.e === 'voyante') { e.titre = 'Quelle carte veux-tu voir ?'; e.texte = 'Elle apparaît dès que tu valides.'; e.ids = v.filter((x) => x !== i); e.bouton = 'Voir cette carte' }
+  if (S.e === 'vu') { e.titre = `La carte de ${nom(S, n.vu)}`; e.texte = ''; e.ids = []; e.vide = true; e.carte = role(S, n.vu); e.bouton = "J'ai vu, je ferme les yeux" }
+  if (S.e === 'salvateur') {
+    e.titre = 'Qui protèges-tu ?'; e.texte = 'Tu peux te choisir toi-même.'
+    if (S.protege != null && v.includes(S.protege)) { e.non = [S.protege]; e.tags[S.protege] = 'protégé hier' }
+  }
+  if (S.e === 'loups') {
+    const meute = acteurs(S)
+    e.titre = meute.length > 1 ? 'Qui dévorez-vous ?' : 'Qui dévores-tu ?'; e.non = meute
+    for (const x of meute) e.tags[x] = x === i ? 'toi' : 'loup'
+    for (const x of v) { const q = meute.filter((l) => l !== i && n.choix[l]?.[0] === x); if (q.length) e.tags[x] = 'choix de ' + q.map((l) => nom(S, l)).join(' et ') }
+    e.texte = meute.length > 1 ? "Regardez-vous et mettez-vous d'accord par gestes. Le choix de chaque loup s'affiche ici. Il faut toucher le même nom pour valider." : 'Tu chasses seul cette nuit.'
+    e.bloque = !meute.every((x) => n.choix[x]?.[0] != null && n.choix[x][0] === n.choix[i]?.[0])
+  }
+  if (S.e === 'sorciere') {
+    const rien = n.loups == null || protegee(S)
+    e.titre = 'Que fais-tu cette nuit ?'; e.vide = true
+    e.texte = rien ? "Les loups n'ont tué personne." : `Les loups ont attaqué ${nom(S, n.loups)}.`
+    if (S.soin && !rien) e.soin = n.soin ? 'oui' : 'non'
+    if (S.poison) e.question = 'Potion de mort : touche un nom, ou personne.'; else e.ids = []
+  }
+  if (S.e === 'corbeau') { e.titre = 'Qui accuses-tu ?'; e.vide = true; e.texte = `Demain, ce joueur aura ${S.reg.voix} voix contre lui. Tu peux n'accuser personne.` }
   e.choix = n.choix[i] ?? []; e.ok = !!n.ok[i]
   return e
 }
@@ -233,12 +291,13 @@ export function vue(S, i, presents, t) {
   if (!jeu) V.paquet = paquet(S)
   if (hote) V.demandes = S.demandes.map((d) => ({ i: d.i, nom: nom(S, d.i) }))
   if (!jeu) return V
-  if (['cartes', 'nuit', 'election', 'vote'].includes(S.ph)) {
-    const ok = S.ph === 'cartes' ? S.pret : S.ph === 'nuit' ? S.n.ok : S.bul.ok, v = vifs(S)
+  if (['cartes', 'election', 'vote'].includes(S.ph)) {
+    const ok = S.ph === 'cartes' ? S.pret : S.bul.ok, v = vifs(S)
     V.compte = [v.filter((x) => ok[x]).length, v.length]
     if (hote) V.forcer = S.debut + DELAI_FORCER
   }
-  if (S.ph === 'nuit') V.tour = S.tour
+  V.ouvre = S.ouvre
+  if (S.ph === 'nuit' && hote) V.forcer = S.debut + DELAI_FORCER
   if (S.ph === 'debat') { V.fin = S.fin; V.grogne = S.grogne; V.corb = S.corb }
   if (S.ph === 'election') V.grogne = S.grogne
   if (S.ph === 'vote' || S.ph === 'depouille') V.corb = S.corb
@@ -247,13 +306,13 @@ export function vue(S, i, presents, t) {
     if (hote) V.forcer = S.debut + DELAI_FORCER
   }
   if (S.ph === 'depouille') V.dep = S.dep
-  if (fini) { V.g = S.g; V.journal = S.journal }
+  if (fini) { V.g = S.g; V.certain = !!S.certain; V.journal = S.journal }
   if (i == null) return V
   V.role = role(S, i)
   if (S.amour?.includes(i) && S.ph !== 'nuit') V.amour = S.amour.find((x) => x !== i)
   V.vif = !S.morts.includes(i)
   if (S.ph === 'cartes') V.pret = !!S.pret[i]
-  if (S.ph === 'nuit' && V.vif) V.ecran = ecranNuit(S, i)
+  if (S.ph === 'nuit' && V.vif) { const e = ecranNuit(S, i); if (e) { V.ecran = e; V.etape = S.e } }
   if ((S.ph === 'vote' || S.ph === 'election') && V.vif) V.ecran = ecranVote(S, i)
   if (S.ph === 'mort' && S.tireur === i) V.ecran = ecranSeul(S, 'Sur qui tires-tu ?', 'Tu es mort, mais tu emportes un joueur avec toi.')
   if (S.ph === 'succession' && S.mort.i === i) V.ecran = ecranSeul(S, 'Qui devient capitaine ?', 'Tu étais capitaine. Choisis la personne qui prend ta place.')
@@ -278,7 +337,7 @@ export function rejoindre(S, jeton, brut) {
 }
 
 function ecranDe(S, i) {
-  if (S.ph === 'nuit') return S.morts.includes(i) ? null : [ecranNuit(S, i), S.n]
+  if (S.ph === 'nuit') { const e = ecranNuit(S, i); return e && [e, S.n] }
   if (S.ph === 'vote' || S.ph === 'election') return S.morts.includes(i) ? null : [ecranVote(S, i), S.bul]
   return null
 }
@@ -287,7 +346,7 @@ function validerSeul(S, t) {
   const x = S.seul?.[0]
   if (x == null || !cibles(S).includes(x)) return
   S.seul = null
-  if (S.ph === 'mort') { S.file.unshift({ i: x, c: 'balle' }); S.tireur = null; continuer(S, t) } else { S.capitaine = x; suivante(S, t) }
+  if (S.ph === 'mort') { S.file.unshift({ i: x, c: 'balle' }); S.tireur = null; continuer(S, t) } else { S.capitaine = x; S.campCap = role(S, x); suivante(S, t) }
 }
 
 function continuer(S, t) {
@@ -298,8 +357,9 @@ function continuer(S, t) {
       if (cibles(S).length && !(S.file.length === 0 && gagnant(S))) { S.ph = 'succession'; S.debut = t; dis(S, 'succession'); return }
     }
     suivante(S, t)
-  } else if (S.ph === 'succession') { S.seul = null; suivante(S, t) } else if (S.ph === 'depouille') {
-    if (S.dep.elu == null) { S.ph = 'soir'; S.info = "Personne n'est éliminé aujourd'hui"; dis(S, 'egalite') } else {
+  } else if (S.ph === 'succession') { S.seul = null; S.campCap = 'aucun'; suivante(S, t) } else if (S.ph === 'depouille') {
+    S.corb = null
+    if (S.dep.elu == null) { S.apres = 'soir'; S.info = "Personne n'est éliminé aujourd'hui"; suivante(S, t, ['egalite']) } else {
       S.file = [{ i: S.dep.elu, c: 'vote' }]; S.apres = 'soir'; S.info = ''; suivante(S, t, ['elimine'])
     }
   }
@@ -343,7 +403,7 @@ const HOTE = {
   vote(S, m, t) { if (S.ph === 'debat') { scrutin(S, 'vote', t); S.info = ''; dis(S, 'vote') } },
   forcer(S, m, t) {
     if (t < S.debut + DELAI_FORCER) return
-    if (S.ph === 'nuit') S.tour === 1 ? finTour1(S, t) : finTour2(S, t)
+    if (S.ph === 'nuit') finEtape(S, t)
     else if (S.ph === 'vote' || S.ph === 'election') depouille(S, t)
     else if (S.ph === 'succession' || S.ph === 'mort') continuer(S, t)
   },
@@ -367,8 +427,8 @@ export function agir(S, i, m, t, presents) {
     z.choix[i] = ids
     return
   }
-  if (m.a === 'soin' && S.ph === 'nuit' && S.tour === 2) {
-    const e = !S.morts.includes(i) && ecranNuit(S, i)
+  if (m.a === 'soin' && S.ph === 'nuit' && S.e === 'sorciere') {
+    const e = ecranNuit(S, i)
     if (e && e.soin && !e.ok) S.n.soin = !S.n.soin
     return
   }
@@ -378,18 +438,21 @@ export function agir(S, i, m, t, presents) {
     const [e, z] = p
     if (e.ok || e.bloque || (!e.vide && e.choix.length !== e.max)) return
     z.ok[i] = true
-    // La meute valide ensemble : un seul loup qui touche le bouton suffit une fois d'accord.
-    if (S.ph === 'nuit' && S.tour === 1 && role(S, i) === 'loup') for (const x of vifs(S)) if (role(S, x) === 'loup') z.ok[x] = true
-    if (tousOk(S, z.ok)) S.ph === 'nuit' ? (S.tour === 1 ? finTour1(S, t) : finTour2(S, t)) : depouille(S, t)
+    if (S.ph === 'nuit') {
+      // La meute valide ensemble : une fois d'accord, un seul loup qui touche le bouton suffit.
+      if (S.e === 'loups' || acteurs(S).every((x) => z.ok[x])) finEtape(S, t)
+    } else if (tousOk(S, z.ok)) depouille(S, t)
   }
 }
 
-/** Prochaine échéance du débat, ou null. */
-export const echeance = (S) => (S.ph === 'debat' && S.fin ? (S.dit ? S.fin : S.fin - 30000) : null)
+/** Prochaine échéance (fin du débat, ou rôle de la nuit qui ne répond pas), ou null. */
+export const echeance = (S) => (S.ph === 'nuit' ? (S.limite ?? null) : S.ph === 'debat' && S.fin ? (S.dit ? S.fin : S.fin - 30000) : null)
+
 /** Passe l'échéance si elle est atteinte. Renvoie vrai si l'état a changé. */
 export function tic(S, t) {
   const e = echeance(S)
   if (e == null || t < e) return false
+  if (S.ph === 'nuit') { finEtape(S, t); return true }
   if (!S.dit && t < S.fin) { S.dit = true; dis(S, 'reste') } else { scrutin(S, 'vote', t); S.info = ''; dis(S, 'vote') }
   return true
 }

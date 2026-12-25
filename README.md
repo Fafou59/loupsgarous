@@ -1,6 +1,6 @@
 # Loups-garous
 
-Un meneur de jeu pour le Loup-garou, à l'adresse https://loupsgarous.duelcarbone.fr. Une personne crée la partie, les autres scannent le code, et chacun reçoit sa carte et joue la nuit sur son propre téléphone. De 5 à 12 joueurs, sans compte.
+Un meneur de jeu pour le Loup-garou, à l'adresse https://loupsgarous.duelcarbone.fr. Une personne crée la partie, les autres scannent le code, et chacun reçoit sa carte et joue sur son propre téléphone. La nuit, tout le monde ferme les yeux et une voix appelle les rôles un par un. De 5 à 12 joueurs, sans compte.
 
 - `/ABCD` : la partie ABCD, sur un téléphone.
 - `/ABCD/tv` : le village en grand, pour une TV ou un ordinateur branché dessus. Aucun secret n'y est envoyé.

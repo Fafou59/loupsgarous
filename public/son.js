@@ -1,4 +1,6 @@
 // La voix et la musique. Un seul appareil les joue d'habitude : l'hôte, ou la TV.
+// À augmenter quand un enregistrement change : les téléphones gardent les sons une semaine.
+const VERSION = 2
 window.Son = (() => {
   let ctx, src, mus, volume, parle = 0, joue = false, serie = 0
   const buf = {}, NIVEAU = [0, 0.3, 0.6, 1]
@@ -20,6 +22,7 @@ window.Son = (() => {
       try { src?.stop() } catch { /* déjà fini */ }
       for (const id of ids) {
         if (k !== serie || !S.pret()) return
+        if (id === 'pause') { await new Promise((r) => setTimeout(r, 2600)); continue }
         try {
           const b = await charge(id); if (k !== serie) return
           const s = src = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination)
@@ -45,6 +48,6 @@ window.Son = (() => {
     regle: () => regle(0.1),
   }
   const regle = (s = 0.35) => { if (volume) volume.gain.setTargetAtTime(joue ? NIVEAU[S.musique] * (parle ? 0.3 : 1) : 0, ctx.currentTime, s) }
-  const charge = (id) => (buf[id] = buf[id] || fetch(`/sons/${id}.mp3`).then((r) => r.arrayBuffer()).then((a) => new Promise((ok, non) => ctx.decodeAudioData(a, ok, non))).catch((e) => { delete buf[id]; throw e }))
+  const charge = (id) => (buf[id] = buf[id] || fetch(`/sons/${id}.mp3?v=${VERSION}`).then((r) => r.arrayBuffer()).then((a) => new Promise((ok, non) => ctx.decodeAudioData(a, ok, non))).catch((e) => { delete buf[id]; throw e }))
   return S
 })()
