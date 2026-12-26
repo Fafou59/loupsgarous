@@ -8,9 +8,8 @@
   "routes": [{ "pattern": "loupsgarous.duelcarbone.fr", "custom_domain": true }],
   "assets": {
     "directory": "./public",
-    // Seules les adresses /api/… passent par le serveur. Les autres (/ABCD, /ABCD/tv) ouvrent la page du jeu.
-    "run_worker_first": ["/api/*"],
-    "not_found_handling": "single-page-application"
+    // Tout passe par le serveur, qui renvoie vers la ludothèque.
+    "run_worker_first": true
   },
   // Un Durable Object par partie, avec le stockage SQLite, seul permis sur le plan gratuit.
   // En local, le moteur ne connaît pas les juridictions : mettre SANS_JURIDICTION=oui dans .dev.vars.

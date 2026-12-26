@@ -1,5 +1,7 @@
 # Loups-garous
 
+**Le jeu a déménagé** dans la [ludothèque](https://ludotheque.fabien-lesage.workers.dev), dont le code est dans [Fafou59/ludotheque](https://github.com/Fafou59/ludotheque). Ce dépôt ne sert plus qu'à rediriger l'ancienne adresse.
+
 Un meneur de jeu pour le Loup-garou, à l'adresse https://loupsgarous.duelcarbone.fr. Une personne crée la partie, les autres scannent le code, et chacun reçoit sa carte et joue sur son propre téléphone. La nuit, tout le monde ferme les yeux et une voix appelle les rôles un par un. De 5 à 12 joueurs, sans compte.
 
 - `/ABCD` : la partie ABCD, sur un téléphone.

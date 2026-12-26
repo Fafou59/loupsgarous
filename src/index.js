@@ -17,7 +17,9 @@ export default {
     }
     const m = pathname.match(/^\/api\/partie\/([A-Z]{4})$/)
     if (m && req.headers.get('Upgrade') === 'websocket') return partie(env, m[1]).fetch(req)
-    return new Response('Introuvable', { status: 404 })
+    if (pathname.startsWith('/api/')) return new Response('Introuvable', { status: 404 })
+    // Le jeu a déménagé. Les adresses /api/… répondent encore, pour les parties déjà ouvertes sur un téléphone.
+    return Response.redirect('https://ludotheque.fabien-lesage.workers.dev/', 302)
   },
 }
 
